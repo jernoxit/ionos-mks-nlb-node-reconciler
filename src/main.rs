@@ -39,7 +39,10 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Node;
-use kube::{Api, Client, runtime::watcher};
+use kube::{
+    Api, Client,
+    runtime::{WatchStreamExt, watcher},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt,
@@ -368,7 +371,10 @@ async fn main() -> Result<()> {
                 if cancel.is_cancelled() {
                     return;
                 }
-                let mut stream = watcher(nodes.clone(), watcher::Config::default()).boxed();
+                // Without a backoff the watcher retries a failing API server in a hot loop.
+                let mut stream = watcher(nodes.clone(), watcher::Config::default())
+                    .default_backoff()
+                    .boxed();
                 loop {
                     tokio::select! {
                         _ = cancel.cancelled() => return,
