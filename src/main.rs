@@ -45,7 +45,7 @@ use kube::{
 };
 use serde_json::{Value, json};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     signal::unix::{SignalKind, signal},
     sync::Notify,
@@ -295,6 +295,9 @@ async fn health_server(
             _ = cancel.cancelled() => return,
             a = listener.accept() => match a { Ok(x) => x, Err(_) => continue },
         };
+        // Closing a socket with an unread request resets the connection and the probe
+        // loses the response. The timeout keeps a silent client from blocking probes.
+        let _ = tokio::time::timeout(Duration::from_millis(500), sock.read(&mut [0; 1024])).await;
         let stale = now_epoch() - last_success.load(Ordering::Relaxed) >= max_age;
         let (line, body) = if stale {
             ("503 Service Unavailable", "stale")
