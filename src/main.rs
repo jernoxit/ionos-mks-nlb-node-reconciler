@@ -154,17 +154,23 @@ impl Ionos {
         Ok(map)
     }
 
-    /// The `listenerPort` of a forwarding rule (== the host port of the target).
-    async fn rule_listener_port(&self, rule_id: &str) -> Result<u64> {
+    /// A forwarding rule's `listenerPort` (== the host port of the target) and its
+    /// current `targets[]`.
+    async fn rule(&self, rule_id: &str) -> Result<(u64, Vec<Value>)> {
         let v = self
             .get_json(&format!(
                 "/datacenters/{}/networkloadbalancers/{}/forwardingrules/{rule_id}?depth=1",
                 self.cfg.dc_id, self.cfg.nlb_id
             ))
             .await?;
-        v["properties"]["listenerPort"]
+        let port = v["properties"]["listenerPort"]
             .as_u64()
-            .ok_or_else(|| anyhow!("rule {rule_id}: no listenerPort"))
+            .ok_or_else(|| anyhow!("rule {rule_id}: no listenerPort"))?;
+        let targets = v["properties"]["targets"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok((port, targets))
     }
 
     async fn patch_targets(&self, rule_id: &str, targets: Value) -> Result<()> {
@@ -180,6 +186,22 @@ impl Ionos {
             .error_for_status()
             .with_context(|| format!("rule {rule_id}: PATCH targets"))?;
         Ok(())
+    }
+}
+
+/// True when the rule already holds exactly the `wanted` targets, in any order.
+fn in_sync(current: &[Value], wanted: &[Value]) -> bool {
+    current.len() == wanted.len() && wanted.iter().all(|w| current.iter().any(|c| covers(c, w)))
+}
+
+/// Every field of `want` is present in `have` with the same value; fields the API adds
+/// on its own are ignored.
+fn covers(have: &Value, want: &Value) -> bool {
+    match want {
+        Value::Object(fields) => fields
+            .iter()
+            .all(|(k, v)| have.get(k).is_some_and(|h| covers(h, v))),
+        _ => have == want,
     }
 }
 
@@ -224,7 +246,7 @@ async fn reconcile(cfg: &Config, ionos: &Ionos, nodes: &Api<Node>) -> Result<()>
     }
 
     for rule_id in &cfg.rule_ids {
-        let port = ionos.rule_listener_port(rule_id).await?;
+        let (port, current) = ionos.rule(rule_id).await?;
         let targets: Vec<Value> = ips
             .iter()
             .map(|ip| {
@@ -237,6 +259,11 @@ async fn reconcile(cfg: &Config, ionos: &Ionos, nodes: &Api<Node>) -> Result<()>
                 })
             })
             .collect();
+        // Node events arrive with every status heartbeat; a PATCH reconfigures the NLB.
+        if in_sync(&current, &targets) {
+            tracing::debug!(rule = rule_id, port, "targets unchanged");
+            continue;
+        }
         let n = targets.len();
         ionos.patch_targets(rule_id, Value::Array(targets)).await?;
         tracing::info!(rule = rule_id, port, targets = n, "targets set");
@@ -410,4 +437,32 @@ async fn main() -> Result<()> {
     }
     tracing::info!("stopped");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(ip: &str, protocol: &str) -> Value {
+        json!({ "ip": ip, "port": 443, "proxyProtocol": protocol, "healthCheck": { "check": true } })
+    }
+
+    #[test]
+    fn patches_only_when_the_targets_differ() {
+        let wanted = [target("10.0.0.1", "v2"), target("10.0.0.2", "v2")];
+        let mut reordered = vec![wanted[1].clone(), wanted[0].clone()];
+        reordered[0]["healthCheck"]["addedByApi"] = json!(1);
+        assert!(in_sync(&reordered, &wanted));
+
+        assert!(!in_sync(&[], &wanted));
+        assert!(!in_sync(&wanted[..1], &wanted));
+        assert!(!in_sync(
+            &[wanted[0].clone(), target("10.0.0.3", "v2")],
+            &wanted
+        ));
+        assert!(!in_sync(
+            &[wanted[0].clone(), target("10.0.0.2", "none")],
+            &wanted
+        ));
+    }
 }

@@ -35,6 +35,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: test
+        run: cargo test --locked
       - name: build
         run: cargo build --release --locked
 

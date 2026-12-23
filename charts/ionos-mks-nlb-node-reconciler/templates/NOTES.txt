@@ -8,7 +8,8 @@ It reconciles the targets[] of these IONOS NLB forwarding rules:
 Watch it work:
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "reconciler.fullname" . }} -f
 
-You should see a "targets set" line on startup and on every node change/resync.
+You should see a "targets set" line whenever a rule's targets had to change; a rule
+that is already in sync is left alone and logged only at debug level.
 If you see "empty target set — PATCH skipped", no Ready node had a private
 target-LAN IP yet — check config.targetLanId and that the node names match the
 IONOS VDC server names.

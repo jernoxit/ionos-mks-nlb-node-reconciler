@@ -41,7 +41,8 @@ reconciles the NLB forwarding-rule targets to the current, Ready nodes' private 
    each server (== node) name → its private IP on the configured target LAN.
 2. Lists the cluster's Ready nodes and resolves each to its private IP.
 3. For each configured forwarding rule, `PATCH`es `targets[]` to those IPs
-   (weight 1, PROXY protocol v2, health-check on).
+   (weight 1, PROXY protocol v2, health-check on), if they differ from what the
+   rule already holds.
 
 It re-runs on every node event (kube-rs watch), on a periodic resync, and once in
 full on startup (self-healing after a crash). It is **single-replica by design** —
